@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-11-27T10:16:03Z",
+  "totalProcedures": 128,
+  "withText": 120,
+  "reusedFromPrev": 0,
+  "newlyExtracted": 120,
+  "failedCount": 2,
+  "gzipBytes": 370854,
+  "sha256": "d58551fff3d0b5d661ba7e1e610b07f4dd1f7cae4168cec2369023b5c042fc78",
+  "failedSample": [
+    {
+      "title": "הוראת שעה 344, תשלום לחיילים זכאים בזמן מצב החירום, 11.186 נוהל חיילים מחודש (פורמט מלא)",
+      "url": "https://www.gov.il/BlobFolder/p",
+      "reason": "403 Client Error: Forbidden for url: https://www.gov.il/BlobFolder/p"
+    },
+    {
+      "title": "לוח סיוע 55, הכשרה ותעסוקת רופאים, אחיות ורוקחים, יעודים תקציביים: נוהל: 18.000 – נוהל הכשרה ותעסוקת רופאים, אחיות ורופאים",
+      "url": "https://www.gov.il/BlobFolder/generalpage/procedures_draft_1/he/assistance-board-55.docx",
+      "reason": "not_pdf"
+    }
+  ]
+}
