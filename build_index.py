@@ -1,9 +1,12 @@
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
 import time
+import xml.etree.ElementTree as ET
+import zipfile
 from datetime import datetime, timezone
 from urllib.parse import urljoin
 
@@ -21,6 +24,8 @@ OUT_DIR = "docs"
 INDEX_GZ_PATH = os.path.join(OUT_DIR, "procedures_index.json.gz")
 META_PATH = os.path.join(OUT_DIR, "meta.json")
 MAX_CHARS_PER_DOC = 180_000
+DOCX_VIRTUAL_PAGE_CHARS = 3_500
+W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
 def create_session() -> requests.Session:
@@ -32,7 +37,11 @@ def create_session() -> requests.Session:
                 "AppleWebKit/537.36 (KHTML, like Gecko) "
                 "Chrome/124.0.0.0 Safari/537.36"
             ),
-            "Accept": "application/pdf,text/html,application/xhtml+xml,*/*;q=0.8",
+            "Accept": (
+                "application/pdf,"
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document,"
+                "text/html,application/xhtml+xml,*/*;q=0.8"
+            ),
             "Accept-Language": "he-IL,he;q=0.9,en-US;q=0.8,en;q=0.7",
         }
     )
@@ -124,23 +133,47 @@ def fingerprint(item: dict) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
-def download_pdf_bytes(session: requests.Session, url: str) -> bytes | None:
+def is_pdf_bytes(content: bytes) -> bool:
+    return content[:5] == b"%PDF-" or b"%PDF-" in content[:64]
+
+
+def is_docx_bytes(content: bytes) -> bool:
+    if not content.startswith(b"PK\x03\x04"):
+        return False
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as zf:
+            return "word/document.xml" in zf.namelist()
+    except Exception:
+        return False
+
+
+def download_document_bytes(session: requests.Session, url: str) -> tuple[str, bytes] | None:
     resp = session.get(url, timeout=30, allow_redirects=True)
     resp.raise_for_status()
     content = resp.content
-    if content[:5] == b"%PDF-" or b"%PDF-" in content[:64]:
-        return content
+    if is_pdf_bytes(content):
+        return ("pdf", content)
+    if is_docx_bytes(content):
+        return ("docx", content)
 
-    # Fallback: if gov.il returned an HTML page linking to a PDF
+    # Fallback: if gov.il returned an HTML page linking to a PDF or DOCX
     html = resp.text
-    matches = re.findall(r'https?://[^"\'\s<>]+\.pdf(?:\?[^"\'\s<>]*)?', html, re.IGNORECASE)
+    matches = re.findall(
+        r'https?://[^"\'\s<>]+\.(?:pdf|docx)(?:\?[^"\'\s<>]*)?', html, re.IGNORECASE
+    )
     if not matches:
-        rel = re.findall(r'href=["\']([^"\']+\.pdf(?:\?[^"\']*)?)["\']', html, re.IGNORECASE)
+        rel = re.findall(
+            r'href=["\']([^"\']+\.(?:pdf|docx)(?:\?[^"\']*)?)["\']', html, re.IGNORECASE
+        )
         matches = [urljoin(resp.url, m) for m in rel]
     for candidate in matches[:3]:
         r2 = session.get(candidate, timeout=30, allow_redirects=True)
-        if r2.ok and (r2.content[:5] == b"%PDF-" or b"%PDF-" in r2.content[:64]):
-            return r2.content
+        if not r2.ok:
+            continue
+        if is_pdf_bytes(r2.content):
+            return ("pdf", r2.content)
+        if is_docx_bytes(r2.content):
+            return ("docx", r2.content)
     return None
 
 
@@ -161,6 +194,70 @@ def extract_pages_from_pdf(pdf_bytes: bytes) -> list[dict]:
                 text = text[:remaining]
             pages.append({"p": idx, "t": text})
             total_chars += len(text)
+    return pages
+
+
+def _extract_paragraph_text(p_elem: ET.Element) -> str:
+    parts = []
+    for elem in p_elem.iter():
+        if elem.tag == f"{W_NS}t" and elem.text:
+            parts.append(elem.text)
+        elif elem.tag == f"{W_NS}tab":
+            parts.append(" ")
+        elif elem.tag == f"{W_NS}br":
+            parts.append("\n")
+    return re.sub(r"[ \t]+", " ", "".join(parts)).strip()
+
+
+def extract_pages_from_docx(docx_bytes: bytes) -> list[dict]:
+    lines = []
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_bytes = zf.read("word/document.xml")
+    root = ET.fromstring(xml_bytes)
+    body = root.find(f"{W_NS}body")
+    if body is None:
+        return []
+
+    for child in body:
+        if child.tag == f"{W_NS}p":
+            txt = _extract_paragraph_text(child)
+            if txt:
+                lines.append(txt)
+        elif child.tag == f"{W_NS}tbl":
+            for tr in child.findall(f"{W_NS}tr"):
+                row_cells = []
+                for tc in tr.findall(f"{W_NS}tc"):
+                    cell_parts = [
+                        _extract_paragraph_text(p)
+                        for p in tc.findall(f"{W_NS}p")
+                    ]
+                    cell_text = " ".join(c for c in cell_parts if c).strip()
+                    if cell_text:
+                        row_cells.append(cell_text)
+                if row_cells:
+                    lines.append(" | ".join(row_cells))
+
+    full_text = "\n".join(lines).strip()
+    if not full_text:
+        return []
+    full_text = full_text[:MAX_CHARS_PER_DOC]
+
+    # Split into clean virtual pages so the Android app handles DOCX identically to PDF
+    pages = []
+    chunk = []
+    chunk_len = 0
+    page_num = 1
+    for line in full_text.split("\n"):
+        if chunk and chunk_len + len(line) + 1 > DOCX_VIRTUAL_PAGE_CHARS:
+            pages.append({"p": page_num, "t": "\n".join(chunk)})
+            page_num += 1
+            chunk = [line]
+            chunk_len = len(line)
+        else:
+            chunk.append(line)
+            chunk_len += len(line) + 1
+    if chunk:
+        pages.append({"p": page_num, "t": "\n".join(chunk)})
     return pages
 
 
@@ -190,14 +287,18 @@ def main():
         status = "no_url"
         if pdf_url:
             try:
-                pdf_bytes = download_pdf_bytes(session, pdf_url)
-                if pdf_bytes:
-                    pages = extract_pages_from_pdf(pdf_bytes)
-                    status = "ok" if pages else "scanned_or_empty"
+                downloaded = download_document_bytes(session, pdf_url)
+                if downloaded:
+                    doc_type, doc_bytes = downloaded
+                    if doc_type == "pdf":
+                        pages = extract_pages_from_pdf(doc_bytes)
+                    else:
+                        pages = extract_pages_from_docx(doc_bytes)
+                    status = f"ok_{doc_type}" if pages else "scanned_or_empty"
                     if pages:
                         extracted += 1
                 else:
-                    status = "not_pdf"
+                    status = "unsupported_file"
                     failed.append({"title": title, "url": pdf_url, "reason": status})
             except Exception as e:
                 status = f"error: {type(e).__name__}"
