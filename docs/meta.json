@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-23T06:55:12Z",
+  "updatedAt": "2026-12-24T07:06:32Z",
   "totalProcedures": 113,
   "withText": 113,
   "reusedFromPrev": 113,
   "newlyExtracted": 0,
   "failedCount": 0,
   "gzipBytes": 330690,
-  "sha256": "bce6b88f8251e69f600c7435414a9b5a1e3735d902e1f26af6aca40ba677eae5",
+  "sha256": "aeac9c4d15635cb4b1bd5c3fbfb154233d5c10f3fc5f156df2cd5f59587077a8",
   "failedSample": []
 }
